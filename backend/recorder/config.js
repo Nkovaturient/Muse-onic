@@ -37,43 +37,42 @@ function getRecordingDirectory() {
   return recordingDir;
 }
 
-function createRecordingFileName() {
+function createRecordingFileName(suffix = '') {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return `museonic-${timestamp}.wav`;
+  const tag = suffix ? `-${suffix}` : '';
+  return `museonic-${timestamp}${tag}.wav`;
 }
 
-function getRecordingFilePath() {
-  return path.join(getRecordingDirectory(), createRecordingFileName());
+function getRecordingFilePath(suffix = '') {
+  return path.join(getRecordingDirectory(), createRecordingFileName(suffix));
 }
 
 function detectSystemAudioDevice() {
   const platform = os.platform();
-  
+
   if (platform !== 'darwin') {
-    return null; // System audio capture primarily supported on macOS
+    return null;
   }
 
   try {
-    // Check for BlackHole (most common virtual audio device for macOS)
-    const devices = execSync('system_profiler SPAudioDataType', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    
-    // BlackHole devices
+    const devices = execSync('system_profiler SPAudioDataType', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+
     if (devices.includes('BlackHole')) {
-      // Try to find BlackHole device name
       const blackHoleMatch = devices.match(/BlackHole\s+\d+ch/i);
       if (blackHoleMatch) {
         logger.info('Found BlackHole device for system audio capture');
         return 'BlackHole';
       }
     }
-    
-    // Check for Soundflower (alternative)
+
     if (devices.includes('Soundflower')) {
       logger.info('Found Soundflower device for system audio capture');
       return 'Soundflower';
     }
-    
-    // Check for Multi-Output Device (macOS built-in)
+
     if (devices.includes('Multi-Output Device')) {
       logger.info('Found Multi-Output Device for system audio capture');
       return 'Multi-Output Device';
@@ -81,42 +80,19 @@ function detectSystemAudioDevice() {
   } catch (err) {
     logger.debug('Could not detect system audio devices', err.message);
   }
-  
+
   return null;
 }
 
-function listAudioDevices() {
-  const platform = os.platform();
-  const devices = [];
-  
-  try {
-    if (platform === 'darwin') {
-      // Use sox to list devices
-      try {
-        const output = execSync('sox --help 2>&1 | grep -A 20 "Input File" || true', { encoding: 'utf8' });
-        // For rec, we can use system_profiler
-        const sysDevices = execSync('system_profiler SPAudioDataType 2>/dev/null || true', { encoding: 'utf8' });
-        if (sysDevices) {
-          const deviceMatches = sysDevices.match(/([^\n]+)/g) || [];
-          deviceMatches.forEach(line => {
-            if (line.includes('Device:') || line.includes('Output Device:')) {
-              devices.push(line.trim());
-            }
-          });
-        }
-      } catch (err) {
-        // Ignore
-      }
-    }
-  } catch (err) {
-    logger.debug('Could not list audio devices', err.message);
+function resolveBlackHoleDeviceName() {
+  const candidates = ['BlackHole 2ch', 'BlackHole 16ch', 'BlackHole'];
+  for (const device of candidates) {
+    return device;
   }
-  
-  return devices;
+  return 'BlackHole 2ch';
 }
 
-function getRecordingOptions() {
-  const config = getConfig();
+function resolveRecorderBackend() {
   const platform = os.platform();
   let recorderBackend = process.env.MUSEONIC_RECORDER_BACKEND || detectAvailableRecorder();
 
@@ -132,21 +108,32 @@ function getRecordingOptions() {
 
     throw new Error(
       `No audio recorder backend found. Please install sox:\n` +
-      `  ${installCmd}\n` +
-      `Or set MUSEONIC_RECORDER_BACKEND environment variable.`
+        `  ${installCmd}\n` +
+        `Or set MUSEONIC_RECORDER_BACKEND environment variable.`
     );
   }
 
-  // On macOS, prefer 'rec' over 'sox' as it's more reliable
   if (platform === 'darwin' && recorderBackend === 'sox') {
     try {
       execSync('which rec', { stdio: 'ignore' });
       recorderBackend = 'rec';
       logger.info('Using rec instead of sox on macOS for better compatibility');
     } catch (err) {
-      // rec not available, stick with sox
+      // stick with sox
     }
   }
+
+  return recorderBackend;
+}
+
+/**
+ * @param {'mic'|'system'} source
+ */
+function getRecordingOptionsForSource(source) {
+  const config = getConfig();
+  const platform = os.platform();
+  const recorderBackend = resolveRecorderBackend();
+  const systemDevice = detectSystemAudioDevice();
 
   const options = {
     recorder: recorderBackend,
@@ -155,65 +142,78 @@ function getRecordingOptions() {
     threshold: config.recordingThreshold,
     endOnSilence: false,
     audioType: 'wav',
-    device: null // Let the recorder choose default device
+    device: null,
+    source
   };
 
-  const recordingMode = config.recordingMode || 'auto';
-  const systemDevice = detectSystemAudioDevice();
-  const useSystemCapture =
-    recordingMode === 'system' ||
-    (recordingMode === 'auto' && platform === 'darwin' && Boolean(systemDevice));
-
-  if (recordingMode === 'system' && !systemDevice) {
-    throw new Error(
-      'System audio (MUSEONIC_RECORDING_MODE=system) needs a virtual loopback device (e.g. BlackHole on macOS). ' +
-        'Install from https://existential.audio/blackhole/ and route output through it, or set MUSEONIC_RECORDING_MODE=mic to use the built-in microphone.'
-    );
-  }
-
-  if (useSystemCapture && systemDevice) {
+  if (source === 'system') {
+    if (!systemDevice) {
+      throw new Error(
+        'System audio capture needs a virtual loopback device (e.g. BlackHole on macOS). ' +
+          'Install from https://existential.audio/blackhole/ and route Mac output through a Multi-Output Device that includes BlackHole + your speakers.'
+      );
+    }
     if (systemDevice === 'BlackHole') {
-      const blackHoleDevices = ['BlackHole 2ch', 'BlackHole 16ch', 'BlackHole'];
-      for (const device of blackHoleDevices) {
-        try {
-          execSync(`sox --help 2>&1 | grep -i "${device}" || true`, { stdio: 'ignore' });
-          options.device = device;
-          logger.info(`Using system audio device: ${device}`);
-          break;
-        } catch (err) {
-          continue;
-        }
-      }
-      if (!options.device && recorderBackend === 'rec') {
-        options.device = 'BlackHole 2ch';
-        logger.info('Using BlackHole 2ch for system audio (via rec)');
-      }
+      options.device = resolveBlackHoleDeviceName();
+      logger.info(`Using system audio device: ${options.device}`);
+    } else {
+      options.device = systemDevice;
+      logger.info(`Using system audio device: ${options.device}`);
     }
+  } else if (platform === 'darwin' && recorderBackend === 'sox') {
+    options.device = 'default';
   }
 
-  // For mic mode or if system device not found, use default
-  if (!options.device) {
-    if (platform === 'darwin' && recorderBackend === 'sox') {
-      options.device = 'default';
-    } else if (platform === 'darwin' && recorderBackend === 'rec') {
-      // rec uses device names, try to get default input
-      options.device = null; // Let rec choose default
-    }
-  }
-
-  logger.debug('Recording options', { 
-    ...options, 
-    device: options.device || 'default',
-    mode: recordingMode 
+  logger.debug('Recording options', {
+    ...options,
+    device: options.device || 'default'
   });
   return options;
+}
+
+/**
+ * Resolve which capture sources to use for this session.
+ * - mic: microphone only (hum / sing / speak)
+ * - system: loopback only (speaker / phone / app audio via BlackHole)
+ * - both|auto: mic + system when loopback exists, else mic
+ */
+function resolveCapturePlan() {
+  const config = getConfig();
+  const mode = (config.recordingMode || 'auto').toLowerCase();
+  const systemDevice = detectSystemAudioDevice();
+
+  if (mode === 'mic') {
+    return { sources: ['mic'], mode, systemDevice };
+  }
+  if (mode === 'system') {
+    if (!systemDevice) {
+      throw new Error(
+        'System audio (MUSEONIC_RECORDING_MODE=system) needs BlackHole (or similar). ' +
+          'Install from https://existential.audio/blackhole/, or set MUSEONIC_RECORDING_MODE=both.'
+      );
+    }
+    return { sources: ['system'], mode, systemDevice };
+  }
+
+  // both / auto
+  if (systemDevice) {
+    return { sources: ['mic', 'system'], mode: mode === 'both' ? 'both' : 'auto', systemDevice };
+  }
+  return { sources: ['mic'], mode, systemDevice: null };
+}
+
+/** @deprecated Prefer getRecordingOptionsForSource + resolveCapturePlan */
+function getRecordingOptions() {
+  const plan = resolveCapturePlan();
+  const primary = plan.sources.includes('system') && plan.sources.length === 1 ? 'system' : 'mic';
+  return getRecordingOptionsForSource(primary);
 }
 
 module.exports = {
   getRecordingDirectory,
   getRecordingFilePath,
   getRecordingOptions,
-  detectSystemAudioDevice,
-  listAudioDevices
+  getRecordingOptionsForSource,
+  resolveCapturePlan,
+  detectSystemAudioDevice
 };
-

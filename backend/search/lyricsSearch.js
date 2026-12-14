@@ -335,5 +335,6 @@ async function searchSong(rawQuery) {
 }
 
 module.exports = {
-  searchSong
+  searchSong,
+  searchYouTube
 };

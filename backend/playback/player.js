@@ -98,23 +98,25 @@ function isYouTubePage(url) {
   }
 }
 
+function buildMpvBaseArgs() {
+  return ['--no-terminal', '--msg-level=all=error'];
+}
+
 function buildMpvArgsStreamDirect(streamUrl) {
   return [
-    '--no-terminal',
-    '--really-quiet',
-    '--no-video',
+    ...buildMpvBaseArgs(),
+    '--referrer=https://www.youtube.com/',
     streamUrl
   ];
 }
 
+function buildMpvArgsGeneric(url) {
+  return [...buildMpvBaseArgs(), url];
+}
+
 function buildMpvArgsWithYtdlHook(config, pageUrl) {
   const ytdlBin = resolveExecutable(config.ytDlpPath);
-  const args = [
-    '--no-terminal',
-    '--really-quiet',
-    '--no-video',
-    pageUrl
-  ];
+  const args = [...buildMpvBaseArgs(), pageUrl];
   if (isYouTubePage(pageUrl)) {
     if (ytdlBin) {
       args.unshift(`--ytdl-path=${ytdlBin}`, '--ytdl');
@@ -138,10 +140,10 @@ async function tryExtractYoutubeStreamUrl(ytDlpConfigPath, pageUrl) {
     return null;
   }
   const formatAttempts = [
-    ['-f', '18', '-g', '--no-warnings', '--no-playlist'],
     ['-f', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio', '-g', '--no-warnings', '--no-playlist'],
     ['-f', 'bestaudio/best', '-g', '--no-warnings', '--no-playlist'],
-    ['-f', 'b', '-g', '--no-warnings', '--no-playlist']
+    ['-f', 'b', '-g', '--no-warnings', '--no-playlist'],
+    ['-f', '18', '-g', '--no-warnings', '--no-playlist']
   ];
   for (const prefix of formatAttempts) {
     try {
@@ -234,28 +236,45 @@ async function playTrack(url, meta = {}) {
   const mpvPlayRef = youtubeDirectStream || url;
   const useMpvDirectStream = Boolean(youtubeDirectStream);
 
-  const candidates = [
-    {
-      name: 'mpv',
-      getArgs: () =>
-        useMpvDirectStream
-          ? buildMpvArgsStreamDirect(mpvPlayRef)
-          : buildMpvArgsWithYtdlHook(config, url),
-      resolvePath: () => resolveMpvPath(config)
-    },
-    {
-      name: 'vlc',
-      getArgs: () => buildVlcArgs(url),
-      resolvePath: () => resolveVlcPath(config)
+  const failureNotes = [];
+  const candidates = [];
+  const mpvPath = resolveMpvPath(config);
+  if (mpvPath) {
+    if (isYouTubePage(url)) {
+      candidates.push({
+        name: 'mpv',
+        getArgs: () => buildMpvArgsWithYtdlHook(config, url),
+        resolvePath: () => mpvPath
+      });
+      if (useMpvDirectStream) {
+        candidates.push({
+          name: 'mpv',
+          getArgs: () => buildMpvArgsStreamDirect(mpvPlayRef),
+          resolvePath: () => mpvPath
+        });
+      }
+    } else {
+      candidates.push({
+        name: 'mpv',
+        getArgs: () => buildMpvArgsGeneric(url),
+        resolvePath: () => mpvPath
+      });
     }
-  ];
+  } else {
+    failureNotes.push('mpv was not found in PATH.');
+  }
+
+  candidates.push({
+    name: 'vlc',
+    getArgs: () => buildVlcArgs(url),
+    resolvePath: () => resolveVlcPath(config)
+  });
 
   terminateActiveProcess();
   activeMeta = { url, ...meta };
   const playable = meta.playable || { url };
   const track = meta.track || null;
 
-  const failureNotes = [];
   for (const candidate of candidates) {
     const resolvedPath = candidate.resolvePath();
     if (!resolvedPath) {
@@ -282,6 +301,10 @@ async function playTrack(url, meta = {}) {
 
       const startup = await waitForStartupOrFail(child, candidate.name);
       if (!startup.stillRunning) {
+        const tail = startup.stderr?.trim().slice(-500);
+        failureNotes.push(
+          `${candidate.name}: failed to start${startup.exitCode != null ? ` (exit ${startup.exitCode})` : ''}${tail ? `: ${tail}` : ''}`
+        );
         // eslint-disable-next-line no-continue
         continue;
       }

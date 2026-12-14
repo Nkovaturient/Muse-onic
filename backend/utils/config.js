@@ -88,6 +88,28 @@ function ensureDirectorySync(targetPath) {
   }
 }
 
+function normalizeAcrHost(raw) {
+  if (!raw || !String(raw).trim()) {
+    return null;
+  }
+  let host = String(raw).trim();
+  host = host.replace(/^https?:\/\//i, '');
+  host = host.replace(/\/.*$/, '');
+  if (!host) {
+    return null;
+  }
+  // Reject common misconfigs (Azure Container Registry, metadata URLs, etc.)
+  const lower = host.toLowerCase();
+  if (lower.endsWith('.azurecr.io') || lower.includes('azurecr.io')) {
+    return null;
+  }
+  // ACRCloud identify hosts: identify-eu-west-1.acrcloud.com, identify-us-west-2.acrcloud.com, …
+  if (!/(^|\.)acrcloud\.com$/i.test(lower) && !/^identify[-.]/i.test(lower)) {
+    return null;
+  }
+  return host;
+}
+
 function getConfig() {
   if (cachedConfig) return cachedConfig;
 
@@ -122,7 +144,8 @@ function getConfig() {
     recordingChannels: Number(process.env.MUSEONIC_CHANNELS) || 1,
     recordingThreshold: Number(process.env.MUSEONIC_RECORD_THRESHOLD) || 0,
     recordingMaxDuration: Number(process.env.MUSEONIC_MAX_RECORDING_DURATION) || 10000, // 10 seconds default
-    recordingMode: process.env.MUSEONIC_RECORDING_MODE || 'auto', // 'mic', 'system', 'auto'
+    // mic | system | both | auto — both/auto capture mic + BlackHole when available
+    recordingMode: process.env.MUSEONIC_RECORDING_MODE || 'both',
     pythonBinary,
     whisperScript,
     // Use base.en for English-only (better accuracy) or base for multilingual
@@ -140,9 +163,10 @@ function getConfig() {
     n8nEnabled: process.env.MUSEONIC_N8N_ENABLED === 'true',
     n8nHooksToken: process.env.MUSEONIC_N8N_TOKEN || null,
     serpApiKey: process.env.SERPAPI_KEY || null,
-    acrHost: process.env.MUSEONIC_ACR_HOST || null,
+    acrHost: normalizeAcrHost(process.env.MUSEONIC_ACR_HOST),
     acrAccessKey: process.env.MUSEONIC_ACR_ACCESS_KEY || null,
     acrAccessSecret: process.env.MUSEONIC_ACR_ACCESS_SECRET || null,
+    acrScoreThreshold: Number(process.env.MUSEONIC_ACR_SCORE_THRESHOLD) || 40,
     ollamaBaseUrl,
     // Recommended models for intent classification:
     // - llama3.2 or llama3.2:latest (3.2B params, ~2GB, good balance)

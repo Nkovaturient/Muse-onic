@@ -8,7 +8,7 @@ try:
     import whisper
 except ImportError as exc:
     raise SystemExit(
-        "Whisper python package not found. Activate the python_env virtual environment or run python_env/setup.sh."
+        "Whisper python package not found. Install it with 'pip install whisper'."
     ) from exc
 
 
@@ -45,29 +45,45 @@ def main() -> None:
         language=args.language,
         temperature=args.temperature,
         fp16=False,
-        verbose=False,  # Reduce noise in output
-        no_speech_threshold=0.4,  # Lower threshold to catch humming/quiet speech (default: 0.6)
-        logprob_threshold=-1.2,  # Lower threshold for better detection (default: -1.0)
-        compression_ratio_threshold=2.6,  # Slightly higher to avoid repetition (default: 2.4)
-        condition_on_previous_text=True,  # Better context
+        verbose=False,
+        # Humming/room audio often has no speech; avoid hallucinated filler words like "You"
+        no_speech_threshold=0.6,
+        logprob_threshold=-1.0,
+        compression_ratio_threshold=2.4,
+        condition_on_previous_text=False,
     )
 
     if args.json:
         print(json.dumps(result))
     else:
         text = (result.get("text") or "").strip()
-        
-        # If no text but we have segments, try to extract from segments
+
         if not text and result.get("segments"):
-            segments_text = " ".join([seg.get("text", "").strip() for seg in result["segments"] if seg.get("text")])
+            segments_text = " ".join(
+                [seg.get("text", "").strip() for seg in result["segments"] if seg.get("text")]
+            )
             text = segments_text.strip()
-        
-        # Log warning if still empty but audio exists
+
+        # Drop common Whisper hallucinations on non-speech / music-only clips
+        filler = {"you", "thank you", "thanks", "thanks for watching", ".", "..", "..."}
+        if text.lower().rstrip(".!") in filler or len(text.split()) <= 1 and len(text) < 8:
+            # Keep only if average logprob looks confident
+            segs = result.get("segments") or []
+            avg_lp = None
+            if segs:
+                lps = [s.get("avg_logprob") for s in segs if s.get("avg_logprob") is not None]
+                if lps:
+                    avg_lp = sum(lps) / len(lps)
+            if avg_lp is None or avg_lp < -0.5:
+                print(
+                    "WARNING: Discarding likely Whisper hallucination: %r" % (text,),
+                    file=sys.stderr,
+                )
+                text = ""
+
         if not text:
-            import sys
-            print("", file=sys.stderr)  # Empty line to stderr as warning signal
             print("WARNING: No speech detected in audio. Check audio quality and duration.", file=sys.stderr)
-        
+
         print(text)
 
 

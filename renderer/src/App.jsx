@@ -88,9 +88,9 @@ export default function App() {
         if (!d.mpvOrPlayback) {
           parts.push('Install mpv (or VLC) for playback: brew install mpv');
         }
-        if (d.recordingMode === 'system' && !d.systemAudioDevice) {
+        if ((d.recordingMode === 'system' || d.recordingMode === 'both') && !d.systemAudioDevice) {
           parts.push(
-            'Recording mode is "system" but no loopback device (e.g. BlackHole) was detected. Use MUSEONIC_RECORDING_MODE=mic to record from the mic, or install and configure BlackHole for system audio.'
+            'Speaker/phone capture needs BlackHole. Install from https://existential.audio/blackhole/, create a Multi-Output Device (Speakers + BlackHole), then restart. Humming still works via the mic.'
           );
         }
         if (parts.length) {
@@ -148,13 +148,24 @@ export default function App() {
         throw new Error('Museonic bridge unavailable');
       }
 
-      const filePath = await museonic.recordStop();
+      const stopResult = await museonic.recordStop();
+      const filePath =
+        typeof stopResult === 'string' ? stopResult : stopResult?.filePath || null;
+      const captures =
+        typeof stopResult === 'object' && stopResult?.captures
+          ? stopResult.captures
+          : filePath
+            ? { mic: filePath }
+            : {};
       setRecordFile(filePath);
-      
-      setStatus('transcribing');
-      setBridgeMessage('Processing audio... This may take a moment on first run.');
 
-      const pipeline = await museonic.processRecording(filePath);
+      setStatus('transcribing');
+      setBridgeMessage('Catching your song frequency......');
+
+      const pipeline = await museonic.processRecording({
+        filePath,
+        captures
+      });
       
       setBridgeMessage(null);
       setStatus('searching');
@@ -166,18 +177,23 @@ export default function App() {
       const url = pipeline?.playable?.url || bestMatch?.url;
 
       if (!url) {
-        let feedbackMessage = 'No match found';
-        if (pipeline?.intent?.intent === 'melody' || !pipeline?.transcript) {
-          feedbackMessage = 'Music detected but no match found. Try:\n1. Using system audio mode (see SYSTEM_AUDIO_SETUP.md)\n2. Humming or singing the melody\n3. Speaking the lyrics';
-        } else if (pipeline?.transcript) {
-          feedbackMessage = `No match for "${pipeline.transcript}". Try different lyrics or humming the melody.`;
+        const searchReason = pipeline?.search?.reason;
+        let feedbackMessage = searchReason || 'No match found';
+        if (!searchReason) {
+          if (pipeline?.intent?.intent === 'melody' || !pipeline?.transcript) {
+            feedbackMessage =
+              'Music detected but no match found. Try humming or singing a clearer melody, or speaking the lyrics.';
+          } else if (pipeline?.transcript) {
+            feedbackMessage = `No match for "${pipeline.transcript}". Try different lyrics or humming the melody.`;
+          }
         }
-        
+
         setResult({
           url: null,
           title: bestMatch?.title || 'No Match Found',
           snippet: bestMatch?.snippet || feedbackMessage,
           search: pipeline?.search,
+          musicSpeech: pipeline?.musicSpeech,
           playable: pipeline?.playable
         });
         setStatus('idle');
@@ -279,19 +295,17 @@ export default function App() {
               />
 
               <div className="status-area">
-                {status === 'idle' && <p className="hint">Press & hold record to hum or say lyrics.</p>}
-                {status === 'recording' && <p className="hint">🎤 Listening... keep humming or speaking.</p>}
-                {status === 'transcribing' && (
+                {status === 'idle' && (
                   <p className="hint">
-                    🧠 Transcribing with Whisper...
-                    <br />
-                    <small style={{ opacity: 0.7, fontSize: '0.85em' }}>
-                      First run may download the model (~140MB)
-                    </small>
+                    Hold record to hum/sing into the mic, or play a song on speakers/phone.
                   </p>
                 )}
-                {status === 'searching' && <p className="hint">🔍 Searching for a match…</p>}
-                {status === 'playing' && <p className="hint">🎵 Playing now — enjoy!</p>}
+                {status === 'recording' && (
+                  <p className="hint">Listening..</p>
+                )}
+                {status === 'transcribing' && <p className="hint">Tuning in…</p>}
+                {status === 'searching' && <p className="hint">Searching for a match…</p>}
+                {status === 'playing' && <p className="hint">Playing now — enjoy!</p>}
                 {setupHint && <p className="hint warning">{setupHint}</p>}
                 {bridgeMessage && (
                   <p className={`hint ${bridgeMessage.includes('error') || bridgeMessage.includes('failed') ? 'warning' : ''}`}>

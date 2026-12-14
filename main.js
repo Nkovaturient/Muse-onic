@@ -253,9 +253,12 @@ ipcMain.handle('intent:determine', async (_, transcript) => {
   }
 });
 
-ipcMain.handle('capture:process', async (_, filePath) => {
+ipcMain.handle('capture:process', async (_, payload) => {
   try {
-    return await processRecording({ filePath });
+    if (typeof payload === 'string') {
+      return await processRecording({ filePath: payload });
+    }
+    return await processRecording(payload || {});
   } catch (err) {
     logger.error('capture:process failed', err);
     throw err;

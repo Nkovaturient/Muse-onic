@@ -97,17 +97,14 @@ async function callOllama(prompt, options = {}) {
 
 function buildIntentPrompt(transcript) {
   return [
-    'You are a classifier for a voice-to-song assistant.',
-    'Determine if the user audio contains lyrics (spoken/sung words) or melody/humming.',
-    'Respond strictly as JSON with keys intent, confidence, reason.',
-    'Intent must be one of: "lyrics", "melody", "unknown".',
-    'Confidence is a float between 0 and 1.',
-    'Reason is a short human-readable explanation.',
+    'Classify this transcript for a voice-to-song app.',
+    'Reply with ONLY one JSON object. No markdown. No extra text.',
+    'Keys: intent (lyrics|melody|unknown), confidence (0-1), reason (short string).',
+    'Rules: empty/short/nonsense text → melody. Clear lyric phrases → lyrics.',
     '',
-    `Audio transcript or summary:\n"""${transcript || ''}"""`,
+    `Transcript: """${transcript || ''}"""`,
     '',
-    'Example response:',
-    '{"intent":"lyrics","confidence":0.82,"reason":"Recognized clear lyric phrases."}'
+    'Example: {"intent":"melody","confidence":0.8,"reason":"Too short for lyrics"}'
   ].join('\n');
 }
 
